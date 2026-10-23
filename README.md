@@ -20,8 +20,13 @@ product's web service and answers on the product's HTTP and HTTPS ports.
 - An entrypoint script, `15-splent-trusted-proxies.sh`, that trusts
   `X-Forwarded-Proto` and `X-Forwarded-Host` only from
   `NGINX_TRUSTED_PROXY_CIDRS`.
-- A link to the proxied site in the signed-in sidebar
-  (`layout.authenticated_sidebar`).
+- An `nginx` entry in the Administration section of the menu registry, for
+  administrators only. It opens the site through the proxy, at
+  `NGINX_SERVER_NAME` (its first name that is a host) on
+  `NGINX_HTTP_HOST_PORT`, in a new tab. It needs `splent_framework>=1.21.0`.
+- For one more minor, the same link in the signed-in sidebar slot
+  (`layout.authenticated_sidebar`), at `localhost` as before, for the shells
+  that still draw slots instead of the registry.
 
 ## Configuration
 
