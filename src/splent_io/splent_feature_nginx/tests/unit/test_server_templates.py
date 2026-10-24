@@ -12,7 +12,8 @@ each template promises:
 * the app is resolved per request through Docker's DNS, so nginx starts
   while the web container does not exist yet and follows it when it is
   recreated;
-* a Host the server is not named for never reaches the app;
+* a Host the server is not named for never reaches the app, and one of the
+  site's other names is redirected to the canonical one;
 * only the requests that publish to Zenodo or build a ZIP get the long
   timeout;
 * the account forms are rate limited per client address;
@@ -39,6 +40,7 @@ TEMPLATES = DOCKER / "nginx" / "templates"
 TRUSTED_PROXIES_SCRIPT = (
     DOCKER / "nginx" / "docker-entrypoint.d" / "15-splent-trusted-proxies.sh"
 )
+REDIRECTS_SCRIPT = DOCKER / "nginx" / "docker-entrypoint.d" / "16-splent-redirects.sh"
 
 if not TEMPLATES.is_dir():  # an installed copy ships no docker/ directory
     pytest.skip("the feature's docker/ directory is not here", allow_module_level=True)
@@ -212,7 +214,16 @@ def default_server(http):
 
 
 def site_server(http):
-    (server,) = [s for s in servers(http) if s.one("server_name").args != ["_"]]
+    (server,) = [
+        s for s in servers(http) if s.one("server_name").args == SERVER_NAME.split()
+    ]
+    return server
+
+
+def health_server(http):
+    (server,) = [
+        s for s in servers(http) if s.one("server_name").args == ["splent-healthcheck"]
+    ]
     return server
 
 
@@ -445,6 +456,103 @@ def test_any_other_host_is_refused_before_the_app(http, env, host):
     assert code == ("444" if env == "prod" else "421")
 
 
+def run_redirects(tmp_path, names, server_name=SERVER_NAME):
+    environment = dict(
+        os.environ,
+        NGINX_REDIRECT_SERVER_NAMES=names,
+        NGINX_SERVER_NAME=server_name,
+        SPLENT_REDIRECTS_DIR=str(tmp_path),
+    )
+    return subprocess.run(
+        ["sh", str(REDIRECTS_SCRIPT)], env=environment, capture_output=True, text=True
+    )
+
+
+@pytest.fixture
+def sh():
+    if shutil.which("sh") is None:
+        pytest.skip("no sh to run the entrypoint script with")
+
+
+def test_the_templates_include_the_redirects(http):
+    includes = [d.args for d in http.all("include")]
+    assert ["/etc/nginx/redirects/*.conf"] in includes
+
+
+def test_no_other_name_means_no_redirect(tmp_path, sh):
+    assert run_redirects(tmp_path, "").returncode == 0
+    assert (tmp_path / "redirects.conf").read_text() == ""
+
+
+def test_an_other_name_is_sent_to_the_canonical_one(http, tmp_path, sh):
+    result = run_redirects(tmp_path, "hub.example.net, old.example.org")
+    assert result.returncode == 0, result.stderr
+    # The redirects file is read into the http block, as the include does.
+    redirect = parse((tmp_path / "redirects.conf").read_text()).one("server")
+    http.block.append(redirect)
+
+    for host in ("hub.example.net", "old.example.org"):
+        server = server_for(http, host)
+        assert server is redirect
+        assert not server.all("location") and not server.all("proxy_pass")
+        # The first name of NGINX_SERVER_NAME, with the scheme the request
+        # came with (the terminator's, when it is trusted).
+        assert server.one("return").args == [
+            "301",
+            "$forwarded_proto://hub.example.org$request_uri",
+        ]
+        assert server.one("access_log").args[-1] == "splent"
+    assert server_for(http, "www.hub.example.org") is site_server(http)
+
+
+@pytest.mark.parametrize(
+    "names, server_name, complaint",
+    [
+        ("hub.example.net}evil", SERVER_NAME, "is not a host name"),
+        ("hub.example.net/x", SERVER_NAME, "is not a host name"),
+        ("hub.example.net {", SERVER_NAME, "is not a host name"),
+        ("hub.example.net", "", "must be a plain host name"),
+        ("hub.example.net", "~^(.+)$", "must be a plain host name"),
+        ("hub.example.net", "*.example.org", "must be a plain host name"),
+    ],
+)
+def test_a_name_that_is_not_a_host_stops_the_container(
+    tmp_path, sh, names, server_name, complaint
+):
+    result = run_redirects(tmp_path, names, server_name)
+    assert result.returncode == 1
+    assert complaint in result.stderr
+    assert (tmp_path / "redirects.conf").read_text() == ""
+
+
+def test_the_image_ships_the_redirects_script():
+    image = (DOCKER / "Dockerfile.prod").read_text(encoding="utf-8")
+    dev = (DOCKER / "docker-compose.dev.yml").read_text(encoding="utf-8")
+
+    assert "/docker-entrypoint.d/16-splent-redirects.sh" in image
+    assert "/etc/nginx/redirects" in image
+    assert "16-splent-redirects.sh:/docker-entrypoint.d/16-splent-redirects.sh" in dev
+
+
+# ── Healthcheck ─────────────────────────────────────────────────────────────
+
+
+def test_the_healthcheck_is_answered_on_loopback_only(http):
+    server = health_server(http)
+
+    assert server.one("listen").args == ["127.0.0.1:8080"]
+    location = location_for(server, "/healthz")
+    assert location.one("return").args == ["200", "ok\n"]
+    assert location_for(server, "/admin").one("return").args == ["404"]
+    assert not any(location.all("proxy_pass") for location in server.all("location"))
+
+
+def test_compose_checks_the_loopback_server(env):
+    compose = (DOCKER / f"docker-compose.{env}.yml").read_text(encoding="utf-8")
+    assert "http://127.0.0.1:8080/healthz" in compose
+    assert "8080" not in compose.split("healthcheck:")[0], "never published"
+
+
 def test_there_is_one_default_server(http):
     defaults = [s for s in servers(http) if "default_server" in s.one("listen").args]
 
@@ -556,7 +664,8 @@ def test_every_location_inherits_the_proxy_headers(http):
     assert headers["Host"] == "$host"
     assert headers["X-Forwarded-For"] == "$remote_addr"
     assert headers["X-Forwarded-Proto"] == "$forwarded_proto"
-    assert headers["X-Forwarded-Host"] == "$forwarded_host"
+    # The name the request matched a server by, never what a peer says.
+    assert headers["X-Forwarded-Host"] == "$host"
     assert headers["X-Request-ID"] == "$splent_request_id"
     for location in server.all("location"):
         assert not location.all("proxy_set_header"), location.args

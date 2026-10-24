@@ -51,18 +51,13 @@ geo $realip_remote_addr $from_trusted_proxy {
 }
 
 # What the peer claims, with a fallback for the trusted proxy that sends no
-# header at all. These two are only read when the peer is trusted.
+# header at all. Only read when the peer is trusted.
 map $http_x_forwarded_proto $client_forwarded_proto {
     default $http_x_forwarded_proto;
     ""      $scheme;
 }
 
-map $http_x_forwarded_host $client_forwarded_host {
-    default $http_x_forwarded_host;
-    ""      $host;
-}
-
-# What is actually forwarded upstream. An untrusted peer gets the values
+# What is actually forwarded upstream. An untrusted peer gets the scheme
 # this server can prove, which is what the app needs for CSRF checks and
 # for building absolute links such as password reset mails.
 map $from_trusted_proxy $forwarded_proto {
@@ -70,10 +65,10 @@ map $from_trusted_proxy $forwarded_proto {
     1       $client_forwarded_proto;
 }
 
-map $from_trusted_proxy $forwarded_host {
-    default $host;
-    1       $client_forwarded_host;
-}
+# The host is never the peer's to say, trusted or not. X-Forwarded-Host is
+# $host, the name the request was matched to a server by, so the app only
+# ever hears a name in NGINX_SERVER_NAME: a terminator that passes a
+# client's own X-Forwarded-Host through cannot get another one to the app.
 
 # ── Request id ────────────────────────────────────────────────────────────
 #
@@ -205,6 +200,40 @@ server {
     return 421 "This server answers only to ${NGINX_SERVER_NAME}. Add the address you used to NGINX_SERVER_NAME to open the site with it.\n";
 }
 
+# ── Other names of the site ───────────────────────────────────────────────
+#
+# A name that only leads to the site (the bare domain of a www. site, an
+# old domain) is redirected for good to the first name of NGINX_SERVER_NAME,
+# the canonical one, path and query included, and never reaches the app:
+# every link the app builds and every address a search engine keeps then
+# name one host. NGINX_REDIRECT_SERVER_NAMES lists those names, separated
+# by spaces. docker-entrypoint.d/16-splent-redirects.sh writes their server
+# into the directory below on every start, and nothing when it is empty; an
+# include whose pattern matches no file is no error.
+include /etc/nginx/redirects/*.conf;
+
+# ── Healthcheck ───────────────────────────────────────────────────────────
+#
+# What the compose healthcheck asks, from inside the container: loopback
+# only, never published, and answered by nginx itself, so the container is
+# healthy when nginx serves, whether or not the app is up (the app has its
+# own healthcheck).
+server {
+    listen 127.0.0.1:8080;
+    server_name splent-healthcheck;
+    access_log /var/log/nginx/access.log splent;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location / {
+        return 404;
+    }
+}
+
 server {
     listen 80;
     server_name ${NGINX_SERVER_NAME};
@@ -256,7 +285,7 @@ server {
     # because nginx is the only hop the app has to believe.
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $forwarded_proto;
-    proxy_set_header X-Forwarded-Host $forwarded_host;
+    proxy_set_header X-Forwarded-Host $host;
     proxy_set_header X-Request-ID $splent_request_id;
     proxy_read_timeout 120s;
     proxy_buffering off;

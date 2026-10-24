@@ -16,10 +16,14 @@ services:
       - ${NGINX_FEATURE_HOST_DIR}/docker/nginx/templates/default.dev.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ${NGINX_FEATURE_HOST_DIR}/docker/nginx/locations:/etc/nginx/conf.d/locations:ro
       - ${NGINX_FEATURE_HOST_DIR}/docker/nginx/docker-entrypoint.d/15-splent-trusted-proxies.sh:/docker-entrypoint.d/15-splent-trusted-proxies.sh:ro
+      - ${NGINX_FEATURE_HOST_DIR}/docker/nginx/docker-entrypoint.d/16-splent-redirects.sh:/docker-entrypoint.d/16-splent-redirects.sh:ro
     environment:
       - NGINX_UPSTREAM_HOST=${NGINX_UPSTREAM_HOST}
       - NGINX_UPSTREAM_PORT=${NGINX_UPSTREAM_PORT}
       - NGINX_SERVER_NAME=${NGINX_SERVER_NAME}
+      # Other names of the site, redirected for good to the first name of
+      # NGINX_SERVER_NAME. Empty redirects nothing.
+      - NGINX_REDIRECT_SERVER_NAMES=${NGINX_REDIRECT_SERVER_NAMES:-}
       # Empty means no peer may assert X-Forwarded-* headers. Fill it in
       # only when a TLS terminator on the host fronts this container.
       - NGINX_TRUSTED_PROXY_CIDRS=${NGINX_TRUSTED_PROXY_CIDRS:-}
@@ -29,6 +33,13 @@ services:
       - NGINX_AUTH_RATE_LIMIT=${NGINX_AUTH_RATE_LIMIT:-60r/m}
       - NGINX_AUTH_RATE_BURST=${NGINX_AUTH_RATE_BURST:-30}
       - NGINX_LONG_REQUEST_TIMEOUT=${NGINX_LONG_REQUEST_TIMEOUT:-600s}
+    healthcheck:
+      # The loopback server of the templates, answered by nginx itself.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - splent_network
 

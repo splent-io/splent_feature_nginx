@@ -21,6 +21,15 @@ product's web service and answers on the product's HTTP and HTTPS ports.
   - Only `NGINX_SERVER_NAME` reaches the app. A `default_server` takes every
     other Host, and requests without one: production closes the connection
     (444), development answers 421 with a sentence saying what to add.
+  - The site's other names, `NGINX_REDIRECT_SERVER_NAMES` (the bare domain
+    of a `www.` site), get a 301 to the first name of `NGINX_SERVER_NAME`,
+    the canonical one, path and query included, and never reach the app.
+  - The app is told the host as `X-Forwarded-Host: $host`, the name the
+    request matched a server by. A trusted terminator chooses the scheme
+    and names the client, but not the host, so the app only ever hears a
+    name of `NGINX_SERVER_NAME`.
+  - A server on `127.0.0.1:8080`, inside the container only, answers
+    `/healthz` with 200, which the compose healthcheck asks.
   - The requests that publish to Zenodo or build a dataset's ZIP get
     `NGINX_LONG_REQUEST_TIMEOUT` (600 s), everything else 120 s.
   - `/login`, `/signup`, `/reset/forgot` and `/captcha/*` are rate limited
@@ -40,8 +49,11 @@ product's web service and answers on the product's HTTP and HTTPS ports.
   `protected-files.conf.example` shows how to serve files the app has
   authorised through `X-Accel-Redirect`.
 - An entrypoint script, `15-splent-trusted-proxies.sh`, that trusts
-  `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Request-ID` and the client in
-  `X-Forwarded-For` only from `NGINX_TRUSTED_PROXY_CIDRS`.
+  `X-Forwarded-Proto`, `X-Request-ID` and the client in `X-Forwarded-For`
+  only from `NGINX_TRUSTED_PROXY_CIDRS`, and another,
+  `16-splent-redirects.sh`, that writes the redirect server for
+  `NGINX_REDIRECT_SERVER_NAMES` and stops the container on a name that is
+  not a host.
 - An `nginx` entry in the Administration section of the menu registry, for
   administrators only. It opens the site through the proxy, at
   `NGINX_SERVER_NAME` (its first name that is a host) on
@@ -58,7 +70,8 @@ product's web service and answers on the product's HTTP and HTTPS ports.
 | `NGINX_UPSTREAM_PORT` | `5000` | Port the web container listens on. |
 | `NGINX_HTTP_HOST_PORT` | `80` | Host port for HTTP. Gets the product's port offset. |
 | `NGINX_HTTPS_HOST_PORT` | `443` | Host port for HTTPS. Gets the product's port offset. |
-| `NGINX_SERVER_NAME` | `localhost`, asked for in production | `server_name` of the site, several names separated by spaces. Any other Host is refused. |
+| `NGINX_SERVER_NAME` | `localhost`, asked for in production | `server_name` of the site, several names separated by spaces. The first is the canonical one. Any other Host is refused. |
+| `NGINX_REDIRECT_SERVER_NAMES` | empty | Other names of the site, separated by spaces, redirected for good to the first name of `NGINX_SERVER_NAME`. |
 | `NGINX_TRUSTED_PROXY_CIDRS` | empty | Peers allowed to set the forwarded headers and name the client. Empty trusts nobody. Set it only behind a TLS terminator on the host. |
 | `NGINX_BIND_HOST` | `0.0.0.0` | Host interface the ports are published on. `127.0.0.1` behind a TLS terminator on the host. |
 | `NGINX_AUTH_RATE_LIMIT` | `60r/m` | Sustained rate per client address on the account forms. |
@@ -79,7 +92,9 @@ host (nginx, Caddy, Traefik) that forwards to `NGINX_HTTP_HOST_PORT`. Then:
    terminator arrives from (the `peer=` field of the access log shows the
    address; add `192.168.65.0/24` on Docker Desktop).
 3. The terminator keeps the Host it received and sets `X-Forwarded-For`,
-   `X-Forwarded-Proto` and, when it has one, `X-Request-ID`.
+   `X-Forwarded-Proto` and, when it has one, `X-Request-ID`. Whatever
+   `X-Forwarded-Host` it sends is not passed on: nginx forwards the Host
+   the request matched.
 4. The app keeps `SPLENT_TRUSTED_PROXIES=1`. nginx is the only hop it
    talks to: nginx decides whether to believe the terminator and forwards
    one `X-Forwarded-For` (the client), one `X-Forwarded-Proto` and one
@@ -89,6 +104,22 @@ host (nginx, Caddy, Traefik) that forwards to `NGINX_HTTP_HOST_PORT`. Then:
 
 When nginx is the edge, leave the first two as they are and keep
 `SPLENT_TRUSTED_PROXIES=1` as well.
+
+## One canonical host
+
+A site reached by more than one name should answer by one, so that the
+links it mails, the addresses a search engine keeps and the OAuth callbacks
+all name the same host. Put the canonical name in `NGINX_SERVER_NAME` and
+the others in `NGINX_REDIRECT_SERVER_NAMES`:
+
+```
+NGINX_SERVER_NAME=www.hub.example.org
+NGINX_REDIRECT_SERVER_NAMES=hub.example.org
+```
+
+The app then only ever sees `www.hub.example.org`. Behind nginx it should
+refuse any other Host too (Flask's `TRUSTED_HOSTS`) and build the links it
+makes outside a request with `SERVER_NAME`, which is the product's to set.
 
 ## Use it in a product
 

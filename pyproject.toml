@@ -66,7 +66,7 @@ ports      = ["${NGINX_BIND_HOST:-0.0.0.0}:${NGINX_HTTPS_HOST_PORT}:443", "${NGI
 volumes    = ["certbot_webroot", "letsencrypt"]
 networks   = ["splent_network"]
 build      = true
-healthcheck = false
+healthcheck = true
 
 [tool.splent.contract.docker.depends_on]
 services = []
