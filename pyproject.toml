@@ -70,3 +70,13 @@ healthcheck = true
 
 [tool.splent.contract.docker.depends_on]
 services = []
+
+# The app behind nginx trusts one hop: nginx decides whether to believe a TLS
+# terminator in front of it and forwards one X-Forwarded-For, -Proto and
+# -Host (README, "Behind a TLS terminator"). product:deploy reads this to know
+# the product's front.
+[tool.splent.config]
+SPLENT_TRUSTED_PROXIES = 1
+
+[tool.splent.config_schema]
+SPLENT_TRUSTED_PROXIES = { type = "int", min = 0, bind = "deploy", help = "The proxies the app trusts for X-Forwarded-*: 1, nginx, whether nginx is the edge or sits behind a TLS terminator." }
