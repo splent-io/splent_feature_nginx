@@ -10,8 +10,6 @@ requires-python = ">=3.13"
 license = "LGPL-3.0-or-later"
 license-files = ["COPYING", "COPYING.LESSER"]
 dependencies = [
-    # The sidebar entry goes through the framework's menu registry and
-    # opens in a new tab, which register_menu_item takes since 1.21.0.
     "splent_framework>=1.21.0",
 ]
 
@@ -26,13 +24,6 @@ exclude = ["*.tests", "*.tests.*"]
 [tool.splent]
 cli_version = "1.4.5"
 
-# ── Feature Contract (auto-generated) ────────────────────────────────────────
-# Run `splent feature:contract --write` to refresh it from the source.
-# A refresh keeps description, category, tags, env,
-# requires.features_manual (dependencies invisible to static analysis),
-# requires.features_optional (what the scan infers is added to it)
-# and provides.routes_manual (routes built from configuration at
-# registration time, which have no literal path to find in source).
 [tool.splent.contract]
 description = "Nginx reverse proxy — routes traffic to the product web service"
 archetype = "config"
@@ -71,10 +62,6 @@ healthcheck = true
 [tool.splent.contract.docker.depends_on]
 services = []
 
-# The app behind nginx trusts one hop: nginx decides whether to believe a TLS
-# terminator in front of it and forwards one X-Forwarded-For, -Proto and
-# -Host (README, "Behind a TLS terminator"). product:deploy reads this to know
-# the product's front.
 [tool.splent.config]
 SPLENT_TRUSTED_PROXIES = 1
 
