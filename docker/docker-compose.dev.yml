@@ -1,6 +1,6 @@
 services:
   splent_feature_nginx:
-    image: nginx:1.27
+    image: nginx:1.27.5@sha256:6784fb0834aa7dbbe12e3d7471e69c290df3e6ba810dc38b34ae33d3c1c05f7d
     restart: always
     ports:
       # NGINX_BIND_HOST is the host interface the port is published on.

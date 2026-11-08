@@ -4,6 +4,8 @@ services:
       context: .
       dockerfile: Dockerfile.prod
     image: splent/splent_feature_nginx:latest
+    # Built here from Dockerfile.prod, never pulled from a registry.
+    pull_policy: build
     restart: always
     ports:
       # NGINX_BIND_HOST is the host interface the ports are published on.
