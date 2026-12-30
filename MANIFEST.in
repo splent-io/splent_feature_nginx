@@ -1,3 +1,6 @@
+# The model of what a product chooses about the feature
+include feature.uvl
+
 # Jinja templates (feature views + hook fragments)
 recursive-include src/splent_io/splent_feature_nginx/templates *.html
 

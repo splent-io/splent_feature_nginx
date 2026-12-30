@@ -14,7 +14,7 @@ each template promises:
   recreated;
 * a Host the server is not named for never reaches the app, and one of the
   site's other names is redirected to the canonical one;
-* only the requests that publish to Zenodo or build a ZIP get the long
+* only the requests the product names as long get the long
   timeout;
 * the account forms are rate limited per client address;
 * the access log carries a request id and no token, in the path, in the
@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import subprocess
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +42,7 @@ TRUSTED_PROXIES_SCRIPT = (
     DOCKER / "nginx" / "docker-entrypoint.d" / "15-splent-trusted-proxies.sh"
 )
 REDIRECTS_SCRIPT = DOCKER / "nginx" / "docker-entrypoint.d" / "16-splent-redirects.sh"
+OPTIONS_SCRIPT = DOCKER / "nginx" / "docker-entrypoint.d" / "17-splent-options.sh"
 
 if not TEMPLATES.is_dir():  # an installed copy ships no docker/ directory
     pytest.skip("the feature's docker/ directory is not here", allow_module_level=True)
@@ -50,22 +52,48 @@ SERVER_NAME = "hub.example.org www.hub.example.org"
 UPSTREAM = "hub_web:5000"
 LONG_TIMEOUT = "600s"
 SHORT_TIMEOUT = "120s"
+#: The paths of a hub, as the SPLENT CLI writes them from what its features
+#: mark. nginx knows none of its own.
+HUB = {
+    "NGINX_GUARDED_PATHS": "login,signup,reset/forgot,captcha/[^/]+",
+    "NGINX_LONG_REQUEST_PATHS": ",".join(
+        (
+            "datasets/upload",
+            r"dataset/edit/\d+",
+            r"dataset/\d+/new-version",
+            r"datasets/sync/\d+",
+            r"datasets/retry-sync/\d+",
+            r"api/v1/datasets/\d+/publish",
+            r"api/v1/datasets/\d+/new-version",
+            r"datasets/download/\d+",
+            "datasets/download/all",
+        )
+    ),
+}
 
 
 # ── Rendering, as the image's 20-envsubst-on-templates.sh does ──────────────
 
 
+def feature_config():
+    with open(FEATURE / "pyproject.toml", "rb") as handle:
+        return tomllib.load(handle)["tool"]["splent"]
+
+
 def compose_environment(env):
     """The variables docker-compose.<env>.yml passes, with the values a
-    product gets by default: the compose default, else the .env example's.
+    product that decides nothing gets: the .env example's, and the defaults
+    of [tool.splent.config]. The size and the paths are the CLI's to fill.
     """
     text = (DOCKER / f"docker-compose.{env}.yml").read_text(encoding="utf-8")
-    example = env_example(env)
-    values = {}
-    for name, default in re.findall(
-        r"^\s*-\s*([A-Z][A-Z0-9_]*)=\$\{[A-Z0-9_]+(?::-([^}]*))?\}", text, re.M
-    ):
-        values[name] = default if default else example.get(name, "")
+    given = env_example(env)
+    for key, value in feature_config()["config"].items():
+        given[key] = str(value).lower() if isinstance(value, bool) else str(value)
+    given["NGINX_MAX_BODY_SIZE"] = "17M"
+    values = {
+        name: given.get(name, "")
+        for name in re.findall(r"^\s*-\s*([A-Z][A-Z0-9_]*)=\$\{\1", text, re.M)
+    }
     values.update(
         NGINX_SERVER_NAME=SERVER_NAME,
         NGINX_UPSTREAM_HOST=UPSTREAM.split(":")[0],
@@ -194,14 +222,40 @@ def parse(text):
     return http
 
 
-@pytest.fixture(params=ENVIRONMENTS)
+@pytest.fixture(scope="module", params=ENVIRONMENTS)
 def env(request):
     return request.param
 
 
-@pytest.fixture
-def http(env):
-    return parse(render(template_text(env), compose_environment(env)))
+def run_options(directory, values):
+    """17-splent-options.sh with VALUES, writing to DIRECTORY."""
+    return subprocess.run(
+        ["sh", str(OPTIONS_SCRIPT)],
+        env=dict(os.environ, SPLENT_OPTIONS_DIR=str(directory), **values),
+        capture_output=True,
+        text=True,
+    )
+
+
+def configuration(env, directory, **chosen):
+    """The configuration of a product that chose CHOSEN, with the files the
+    options script writes read where the template includes them."""
+    if shutil.which("sh") is None:
+        pytest.skip("no sh to run the entrypoint script with")
+    values = dict(compose_environment(env), **chosen)
+    result = run_options(directory, values)
+    assert result.returncode == 0, result.stderr
+    text = re.sub(
+        r"include /etc/nginx/options/([a-z-]+\.conf);",
+        lambda found: (directory / found.group(1)).read_text(),
+        render(template_text(env), values),
+    )
+    return parse(text)
+
+
+@pytest.fixture(scope="module")
+def http(env, tmp_path_factory):
+    return configuration(env, tmp_path_factory.mktemp("options"), **HUB)
 
 
 def servers(http):
@@ -360,7 +414,7 @@ def test_every_variable_the_compose_file_needs_has_a_value(env):
     compose = (DOCKER / f"docker-compose.{env}.yml").read_text(encoding="utf-8")
     needed = set(re.findall(r"\$\{([A-Z][A-Z0-9_]*)\}", compose))
 
-    assert needed <= set(env_example(env))
+    assert needed <= set(env_example(env)) | set(feature_config()["config_schema"])
 
 
 def test_production_asks_for_the_server_name():
@@ -602,11 +656,6 @@ def test_everything_else_keeps_the_short_timeout(http, path):
     location = location_for(server, path)
 
     assert effective(server, location, "proxy_read_timeout") == [SHORT_TIMEOUT]
-
-
-def test_the_long_timeout_is_above_zenodos_first_publication():
-    """Four calls of 5 + 30 s and an upload of 5 + 90 s, zenodo's defaults."""
-    assert int(LONG_TIMEOUT.rstrip("s")) > 4 * (5 + 30) + (5 + 90)
 
 
 # ── Rate limit (FW-3) ───────────────────────────────────────────────────────
@@ -865,3 +914,122 @@ def test_development_explains_a_refused_host():
 
     assert SERVER_NAME in text
     assert "NGINX_SERVER_NAME" in text
+
+
+# ── What the product chooses (feature.uvl) ──────────────────────────────────
+
+
+def test_a_default_is_written_in_one_place(env):
+    """[tool.splent.config], and not again in a compose file, the script or
+    an .env example, where a change would leave the other copy behind."""
+    declared = feature_config()["config_schema"]
+    assert set(feature_config()["config"]) <= set(declared)
+    assert not set(declared) & set(env_example(env))
+    for path in (DOCKER / f"docker-compose.{env}.yml", OPTIONS_SCRIPT):
+        text = path.read_text(encoding="utf-8")
+        for key, default in re.findall(r"\$\{(\w+):-([^}]+)\}", text):
+            assert key not in declared, (path.name, key, default)
+
+
+def test_nginx_names_no_other_feature_and_none_of_its_paths():
+    """The CLI fills them in (front in the schema). A path written here is
+    one of a feature the product may not have."""
+    splent = feature_config()
+    filled = {k: e["front"] for k, e in splent["config_schema"].items() if "front" in e}
+
+    assert filled == {
+        "NGINX_MAX_BODY_SIZE": "request_limit",
+        "NGINX_GUARDED_PATHS": "guarded_form",
+        "NGINX_LONG_REQUEST_PATHS": "long_request",
+    }
+    assert not set(filled) & set(splent["config"])
+    files = [path for path in DOCKER.rglob("*") if path.is_file()]
+    for path in (*files, FEATURE / "feature.uvl", FEATURE / "pyproject.toml"):
+        text = path.read_text(encoding="utf-8").lower()
+        for word in (
+            "dataset",
+            "zenodo",
+            "captcha",
+            "hubfile",
+            "/login",
+            "=> ",
+            "uvlhub",
+            "evidentia",
+        ):
+            assert word not in text, (path.name, word)
+
+
+def test_the_model_has_a_node_for_every_choice():
+    model = (FEATURE / "feature.uvl").read_text(encoding="utf-8")
+    schema = feature_config()["config_schema"]
+    chosen = {key for key, entry in schema.items() if entry.get("uvl")}
+
+    assert set(re.findall(r"param '(\w+)'", model)) == chosen
+    assert set(re.findall(r"value '(\w+)'", model)) == {
+        choice for key in chosen for choice in schema[key].get("choices", [])
+    }
+
+
+def test_the_largest_request_is_the_products(env, tmp_path):
+    server = site_server(configuration(env, tmp_path, NGINX_MAX_BODY_SIZE="2G"))
+    assert server.one("client_max_body_size").args == ["2G"]
+
+
+def test_without_the_guard_the_forms_are_as_any_other(env, tmp_path):
+    http = configuration(env, tmp_path, **HUB, NGINX_GUARD_FORMS="false")
+    server = site_server(http)
+    assert effective(server, location_for(server, "/login"), "limit_req") is None
+
+
+def test_the_paths_are_the_ones_of_the_product(env, tmp_path):
+    http = configuration(
+        env,
+        tmp_path,
+        NGINX_LONG_REQUEST_PATHS=r"evidence/\d+/files, export/[^/]+",
+        NGINX_GUARDED_PATHS="join",
+    )
+    server = site_server(http)
+
+    def timeout(path):
+        return effective(server, location_for(server, path), "proxy_read_timeout")
+
+    assert timeout("/evidence/3/files") == [LONG_TIMEOUT]
+    assert timeout("/export/all") == [LONG_TIMEOUT]
+    assert timeout("/export/all/more") == [SHORT_TIMEOUT]
+    assert effective(server, location_for(server, "/join"), "limit_req")
+    assert effective(server, location_for(server, "/login"), "limit_req") is None
+
+
+def test_a_product_that_marks_nothing_has_no_special_path(env, tmp_path):
+    server = site_server(configuration(env, tmp_path))
+    location = location_for(server, "/login")
+    assert effective(server, location, "proxy_read_timeout") == [SHORT_TIMEOUT]
+    assert effective(server, location, "limit_req") is None
+
+
+@pytest.mark.parametrize(
+    "values, complaint",
+    [
+        ({"NGINX_EXPOSURE": "behind_proxy"}, "NGINX_TRUSTED_PROXY_CIDRS is empty"),
+        ({"NGINX_EXPOSURE": ""}, "NGINX_EXPOSURE is empty"),
+        ({"NGINX_EXPOSURE": "inside"}, "it is edge or behind_proxy"),
+        ({"NGINX_MAX_BODY_SIZE": "1G; evil"}, "it is a size"),
+        ({"NGINX_GUARD_FORMS": "maybe"}, "it is true or false"),
+        ({"NGINX_LONG_REQUEST_PATHS": "/export"}, "starts with a slash"),
+        ({"NGINX_LONG_REQUEST_PATHS": "x) { return 200; }"}, "a character"),
+        ({"NGINX_GUARDED_PATHS": "login$"}, "in NGINX_GUARDED_PATHS has a character"),
+    ],
+)
+def test_a_choice_that_cannot_be_stops_the_container(tmp_path, sh, values, complaint):
+    result = run_options(tmp_path, dict(compose_environment("prod"), **values))
+    assert result.returncode == 1
+    assert complaint in result.stderr
+    assert (tmp_path / "long-requests.conf").read_text() == ""
+
+
+def test_the_image_ships_the_options_script():
+    image = (DOCKER / "Dockerfile.prod").read_text(encoding="utf-8")
+    dev = (DOCKER / "docker-compose.dev.yml").read_text(encoding="utf-8")
+
+    assert "/docker-entrypoint.d/17-splent-options.sh" in image
+    assert "17-splent-options.sh:/docker-entrypoint.d/17-splent-options.sh" in dev

@@ -1,0 +1,11 @@
+// What a product chooses about nginx. Every node stands for a value of
+// [tool.splent.config], the ones with uvl = true in config_schema.
+features
+	nginx {org 'splent-io', package 'splent_feature_nginx'}
+		mandatory
+			nginx_exposure {param 'NGINX_EXPOSURE'}
+				alternative
+					nginx_edge {value 'edge'}
+					nginx_behind_proxy {value 'behind_proxy'}
+		optional
+			nginx_guard_forms {param 'NGINX_GUARD_FORMS'}

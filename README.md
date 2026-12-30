@@ -30,11 +30,16 @@ product's web service and answers on the product's HTTP and HTTPS ports.
     name of `NGINX_SERVER_NAME`.
   - A server on `127.0.0.1:8080`, inside the container only, answers
     `/healthz` with 200, which the compose healthcheck asks.
-  - The requests that publish to Zenodo or build a dataset's ZIP get
-    `NGINX_LONG_REQUEST_TIMEOUT` (600 s), everything else 120 s.
-  - `/login`, `/signup`, `/reset/forgot` and `/captcha/*` are rate limited
-    per client address (`NGINX_AUTH_RATE_LIMIT`, `NGINX_AUTH_RATE_BURST`),
-    with 429 above the limit.
+  - nginx takes the largest request a feature of the product accepts, or
+    `NGINX_MAX_BODY_SIZE` when the product sets it. A value under what a
+    feature accepts is refused by `product:env` and `product:build`.
+  - The views marked `@long_request` get `NGINX_LONG_REQUEST_TIMEOUT`
+    (600 s), everything else 120 s.
+  - The views marked `@guarded_form` are rate limited per client address
+    (`NGINX_AUTH_RATE_LIMIT`, `NGINX_AUTH_RATE_BURST`), with 429 above the
+    limit, unless `NGINX_GUARD_FORMS` is false.
+  - This feature names no other: the CLI reads the marks from the contracts
+    of the product's features and fills in the paths.
   - Every request gets an id, `$request_id` or the one a trusted proxy sent,
     which goes to the app and back to the browser as `X-Request-ID`.
   - The access log uses the `splent` format: the combined layout with the
@@ -72,11 +77,22 @@ product's web service and answers on the product's HTTP and HTTPS ports.
 | `NGINX_HTTPS_HOST_PORT` | `443` | Host port for HTTPS. Gets the product's port offset. |
 | `NGINX_SERVER_NAME` | `localhost`, asked for in production | `server_name` of the site, several names separated by spaces. The first is the canonical one. Any other Host is refused. |
 | `NGINX_REDIRECT_SERVER_NAMES` | empty | Other names of the site, separated by spaces, redirected for good to the first name of `NGINX_SERVER_NAME`. |
-| `NGINX_TRUSTED_PROXY_CIDRS` | empty | Peers allowed to set the forwarded headers and name the client. Empty trusts nobody. Set it only behind a TLS terminator on the host. |
-| `NGINX_BIND_HOST` | `0.0.0.0` | Host interface the ports are published on. `127.0.0.1` behind a TLS terminator on the host. |
-| `NGINX_AUTH_RATE_LIMIT` | `60r/m` | Sustained rate per client address on the account forms. |
-| `NGINX_AUTH_RATE_BURST` | `30` | Requests above that rate served at once before the 429s. |
-| `NGINX_LONG_REQUEST_TIMEOUT` | `600s` | Read timeout of the Zenodo publications and the ZIP downloads. Keep `GUNICORN_TIMEOUT` a little above it. |
+
+Everything else a product chooses is in `[tool.splent.config]` of this
+feature's `pyproject.toml`, the only place with its defaults, and what each
+one means is beside it in `[tool.splent.config_schema]`. A product decides
+over them in its own `[tool.splent.config]`:
+
+```toml
+# my_product/pyproject.toml
+[tool.splent.config]
+NGINX_EXPOSURE = "behind_proxy"
+NGINX_TRUSTED_PROXY_CIDRS = "172.16.0.0/12"
+NGINX_BIND_HOST = "127.0.0.1"
+```
+
+`splent product:params --feature nginx` shows the value of each one and where
+it comes from.
 
 `docker/.env.prod.example` is the production copy of `docker/.env.example`:
 it asks for `NGINX_SERVER_NAME`, since `localhost` there would refuse the
