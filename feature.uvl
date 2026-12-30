@@ -7,5 +7,6 @@ features
 				alternative
 					nginx_edge {value 'edge'}
 					nginx_behind_proxy {value 'behind_proxy'}
+			Integer nginx_max_body_mb {param 'NGINX_MAX_BODY_SIZE'}
 		optional
 			nginx_guard_forms {param 'NGINX_GUARD_FORMS'}

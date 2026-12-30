@@ -10,7 +10,7 @@ requires-python = ">=3.13"
 license = "LGPL-3.0-or-later"
 license-files = ["COPYING", "COPYING.LESSER"]
 dependencies = [
-    "splent_framework>=1.48.0",
+    "splent_framework>=1.49.0",
 ]
 
 [tool.setuptools]
@@ -77,7 +77,7 @@ SPLENT_TRUSTED_PROXIES = { type = "int", min = 0, bind = "deploy", help = "The p
 NGINX_EXPOSURE = { type = "enum", choices = ["edge", "behind_proxy"], bind = "derivation", uvl = true, help = "Where nginx stands: edge takes the visitors itself, behind_proxy gets them from a TLS terminator, which NGINX_TRUSTED_PROXY_CIDRS then has to name." }
 NGINX_TRUSTED_PROXY_CIDRS = { type = "str", bind = "deploy", help = "The proxies allowed to set X-Forwarded-Proto, X-Request-ID and the client, separated by spaces. Empty trusts none, right at the edge. Behind a TLS terminator on the host it is the docker range it arrives from, usually 172.16.0.0/12." }
 NGINX_BIND_HOST = { type = "str", bind = "deploy", help = "Host interface the ports are published on: 127.0.0.1 behind a TLS terminator on the host, so it is the only way in." }
-NGINX_MAX_BODY_SIZE = { type = "size", front = "request_limit", bind = "derivation", help = "Largest request nginx takes, as 256M or 2G. Left out, it is the largest size a feature of the product accepts." }
+NGINX_MAX_BODY_SIZE = { type = "size", front = "request_limit", bind = "derivation", uvl = true, help = "Largest request nginx takes, as 256M or 2G. Left out, it is the largest size a feature of the product accepts." }
 NGINX_GUARD_FORMS = { type = "bool", bind = "derivation", uvl = true, help = "Whether the forms the features mark as guarded are limited per client address, at NGINX_AUTH_RATE_LIMIT." }
 NGINX_GUARDED_PATHS = { type = "list", front = "guarded_form", bind = "derivation", help = "Paths of the guarded forms, as regular expressions without the first slash. The ones of the features are added." }
 NGINX_LONG_REQUEST_PATHS = { type = "list", front = "long_request", bind = "derivation", help = "Paths that get NGINX_LONG_REQUEST_TIMEOUT instead of 120 s, as regular expressions without the first slash. The ones of the features are added." }
